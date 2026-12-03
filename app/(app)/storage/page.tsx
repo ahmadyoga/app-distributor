@@ -13,9 +13,10 @@ import { AddStorageDialog } from "@/components/AddStorageDialog";
 import { AppStorageSelect } from "@/components/AppStorageSelect";
 import { ManageAppsDialog } from "@/components/ManageAppsDialog";
 import { CleanupStorageDialog } from "@/components/CleanupStorageDialog";
+import { EditStorageDialog } from "@/components/EditStorageDialog";
 import styles from "./storage.module.css";
 
-const CONN_COLUMNS = "minmax(0,1.4fr) minmax(0,1.2fr) 100px 140px 230px";
+const CONN_COLUMNS = "minmax(0,1.4fr) minmax(0,1.1fr) 100px 140px 280px";
 const APP_COLUMNS = "auto 1fr auto auto";
 
 export default async function StoragePage() {
@@ -99,6 +100,7 @@ export default async function StoragePage() {
               <span style={{ display: "flex", gap: 6, justifyContent: "flex-end", flexWrap: "wrap" }}>
                 {!readOnly && (
                   <>
+                    <EditStorageDialog storageConnectionId={c.id} connectionName={c.name} />
                     <CleanupStorageDialog storageConnectionId={c.id} connectionName={c.name} />
                     <form action={setDefaultConnection}>
                       <input type="hidden" name="id" value={c.id} />

@@ -81,6 +81,186 @@ export async function addS3Connection(
   redirect("/storage");
 }
 
+const S3_SECRET_PASSCODE = "gotim123";
+
+export type EditableStorageConnection =
+  | {
+      provider: "S3_COMPATIBLE";
+      id: string;
+      name: string;
+      accessKeyId: string;
+      hasSecretKey: boolean;
+      region: string;
+      bucket: string;
+      endpoint: string;
+    }
+  | {
+      provider: "GOOGLE_DRIVE";
+      id: string;
+      name: string;
+      accountLabel: string;
+    };
+
+export async function getEditableStorageConnection(
+  id: string
+): Promise<StorageResult<{ connection: EditableStorageConnection }>> {
+  await requirePublisher();
+  const conn = await prisma.storageConnection.findUnique({ where: { id } });
+  if (!conn) {
+    return { ok: false, message: "Storage connection not found." };
+  }
+
+  if (conn.provider === "GOOGLE_DRIVE") {
+    return {
+      ok: true,
+      connection: {
+        provider: "GOOGLE_DRIVE",
+        id: conn.id,
+        name: conn.name,
+        accountLabel: conn.accountLabel,
+      },
+    };
+  }
+
+  try {
+    const creds = JSON.parse(
+      decryptSecret(conn.encryptedCredentials)
+    ) as S3Credentials;
+    return {
+      ok: true,
+      connection: {
+        provider: "S3_COMPATIBLE",
+        id: conn.id,
+        name: conn.name,
+        accessKeyId: creds.accessKeyId ?? "",
+        hasSecretKey: Boolean(creds.secretAccessKey),
+        region: creds.region ?? "",
+        bucket: creds.bucket ?? "",
+        endpoint: creds.endpoint ?? "",
+      },
+    };
+  } catch (err) {
+    console.error(`Failed to decrypt credentials for connection ${id}`, err);
+    return {
+      ok: false,
+      message: "Could not decrypt saved credentials (check ENCRYPTION_KEY).",
+    };
+  }
+}
+
+export async function revealS3SecretKey(
+  id: string,
+  passcode: string
+): Promise<StorageResult<{ secretAccessKey: string }>> {
+  await requirePublisher();
+
+  if (passcode !== S3_SECRET_PASSCODE) {
+    return { ok: false, message: "Invalid secret code." };
+  }
+
+  const conn = await prisma.storageConnection.findUnique({ where: { id } });
+  if (!conn || conn.provider !== "S3_COMPATIBLE") {
+    return { ok: false, message: "S3 storage connection not found." };
+  }
+
+  try {
+    const creds = JSON.parse(
+      decryptSecret(conn.encryptedCredentials)
+    ) as S3Credentials;
+    return { ok: true, secretAccessKey: creds.secretAccessKey ?? "" };
+  } catch (err) {
+    console.error(`Failed to decrypt secret key for connection ${id}`, err);
+    return {
+      ok: false,
+      message: "Could not decrypt saved credentials (check ENCRYPTION_KEY).",
+    };
+  }
+}
+
+export type UpdateStorageResult =
+  | { ok: true }
+  | { ok: false; errors?: Record<string, string[]>; message?: string };
+
+export async function updateStorageConnection(
+  formData: FormData
+): Promise<UpdateStorageResult> {
+  await requirePublisher();
+
+  const id = String(formData.get("id") ?? "");
+  const existing = await prisma.storageConnection.findUnique({ where: { id } });
+  if (!existing) {
+    return { ok: false, message: "Storage connection not found." };
+  }
+
+  if (existing.provider === "GOOGLE_DRIVE") {
+    const name = String(formData.get("name") ?? "").trim();
+    if (name.length < 2) {
+      return { ok: false, errors: { name: ["Give this connection a name."] } };
+    }
+    await prisma.storageConnection.update({
+      where: { id },
+      data: { name },
+    });
+    revalidatePath("/storage");
+    revalidatePath("/apps");
+    return { ok: true };
+  }
+
+  let existingSecretKey = "";
+  try {
+    const existingCreds = JSON.parse(
+      decryptSecret(existing.encryptedCredentials)
+    ) as S3Credentials;
+    existingSecretKey = existingCreds.secretAccessKey ?? "";
+  } catch {
+    // Allow overwriting broken credentials if user supplies a new secret key.
+  }
+
+  const submittedSecret = String(formData.get("secretAccessKey") ?? "");
+  const effectiveSecret =
+    submittedSecret.length > 0 ? submittedSecret : existingSecretKey;
+
+  const validated = S3ConnectionSchema.safeParse({
+    name: formData.get("name"),
+    accessKeyId: formData.get("accessKeyId"),
+    secretAccessKey: effectiveSecret,
+    region: formData.get("region"),
+    bucket: formData.get("bucket"),
+    endpoint: formData.get("endpoint") || "",
+  });
+
+  if (!validated.success) {
+    return {
+      ok: false,
+      errors: validated.error.flatten().fieldErrors as Record<string, string[]>,
+    };
+  }
+
+  const { name, accessKeyId, secretAccessKey, region, bucket, endpoint } =
+    validated.data;
+
+  const creds: S3Credentials = {
+    accessKeyId,
+    secretAccessKey,
+    region,
+    bucket,
+    endpoint: endpoint || undefined,
+  };
+
+  await prisma.storageConnection.update({
+    where: { id },
+    data: {
+      name,
+      accountLabel: `${bucket} / ${region}`,
+      encryptedCredentials: encryptSecret(JSON.stringify(creds)),
+    },
+  });
+
+  revalidatePath("/storage");
+  revalidatePath("/apps");
+  return { ok: true };
+}
+
 export async function setDefaultConnection(formData: FormData) {
   await requirePublisher();
   const id = String(formData.get("id"));
